@@ -1,7 +1,7 @@
-name: Build Both (iOS IPA + Android APK)
+name: Build Both (iOS IPA + Android APK + Windows)
 
 on:
-  workflow_dispatch: # 手动触发，一次并行构建双端
+  workflow_dispatch: # 手动触发，一次并行构建三端
 
 jobs:
   build-ios:
@@ -241,6 +241,7 @@ jobs:
         with:
           name: chain-unsigned-ipa
           path: ${{ env.PROJECT_DIR }}/build/chain_unsigned.ipa
+
   build-android:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -490,3 +491,161 @@ jobs:
         with:
           name: chain-unsigned-apk
           path: ${{ env.PROJECT_DIR }}/build/chain_unsigned.apk
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      GODOT_VERSION: "4.7.2"
+      TPL_DIR: "$env:LOCALAPPDATA\\Godot\\export_templates\\4.7.2.stable"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GitHub CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: winget install --id GitHub.cli -e --silent
+
+      - name: Get Latest Release Tag
+        run: |
+          $LATEST_TAG = gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName'
+          if (-not $LATEST_TAG) {
+            Write-Error "❌ 没有找到任何发行版！"
+            exit 1
+          }
+          echo "LATEST_TAG=$LATEST_TAG" | Out-File $env:GITHUB_ENV -Append
+          echo "✅ 自动找到最新发行版: $LATEST_TAG"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download chain.zip from Latest Release
+        run: |
+          gh release download $env:LATEST_TAG -p "chain.zip"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Unzip and Locate Project
+        run: |
+          Expand-Archive -Path chain.zip -DestinationPath game -Force
+          $projFile = Get-ChildItem -Path game -Recurse -Filter "project.godot" | Select-Object -First 1
+          if (-not $projFile) {
+            Write-Error "❌ 在chain.zip压缩包内找不到 project.godot！"
+            exit 1
+          }
+          $PROJECT_DIR = $projFile.Directory.FullName
+          echo "PROJECT_DIR=$PROJECT_DIR" | Out-File $env:GITHUB_ENV -Append
+          echo "=== 找到项目根目录: $PROJECT_DIR ==="
+          Remove-Item -Recurse -Force "$PROJECT_DIR\.godot" -ErrorAction SilentlyContinue
+
+      - name: Force Write Windows Export Preset + ETC2/ASTC
+        run: |
+          cd $env:PROJECT_DIR
+          $CFG = "export_presets.cfg"
+          $BUNDLE_ID = "com.dewrb.game"
+
+          @'
+[runnable_presets]
+Windows="Windows"
+
+[preset.0]
+name="Windows"
+platform="Windows"
+dedicated_server=false
+custom_features=""
+export_filter="all_resources"
+include_filter=""
+exclude_filter=""
+export_path=""
+patches=PackedStringArray()
+patch_delta_encoding=false
+patch_delta_compression_level_zstd=19
+patch_delta_min_reduction=0.1
+patch_delta_include_filters="*"
+patch_delta_exclude_filters=""
+encryption_include_filters=""
+encryption_exclude_filters=""
+seed=0
+encrypt_pck=false
+encrypt_directory=false
+script_export_mode=2
+
+[preset.0.options]
+custom_template/debug=""
+custom_template/release=""
+architecture/x86_64=true
+architecture/x86_32=false
+application/product_name="chain"
+application/version="1.0"
+application/windows_subsystem=0
+application/icon="res://icon.png"
+'@ | Out-File $CFG -Encoding utf8
+
+          # 写入 rendering 配置开启 ETC2/ASTC
+          $pgPath = "project.godot"
+          $text = Get-Content $pgPath -Raw
+          $key = 'textures/vram_compression/import_etc2_astc=true'
+          if (-not $text.Contains('textures/vram_compression/import_etc2_astc')) {
+            if ($text.Contains('[rendering]')) {
+              $text = $text.Replace('[rendering]', "[rendering]`n`n$key", 1)
+            } else {
+              $text += "`n[rendering]`n`n$key`n"
+            }
+            Set-Content $pgPath $text -NoNewline
+            Write-Host "ENABLED_ETC2_ASTC"
+          } else {
+            Write-Host "SKIP_ETC2_ALREADY_SET"
+          }
+
+      - name: Ensure icon.png
+        run: |
+          cd $env:PROJECT_DIR
+          if (-not (Test-Path "icon.png")) {
+            python -c "from PIL import Image; img=Image.new('RGBA',(1024,1024),(30,144,255,255)); img.save('icon.png')"
+          }
+
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+
+      - name: Install Windows export templates
+        run: |
+          mkdir $env:TPL_DIR -Force
+          cd $env:TPL_DIR
+          $url = "https://github.com/godotengine/godot/releases/download/${{ env.GODOT_VERSION }}-stable/Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz"
+          Invoke-WebRequest -Uri $url -OutFile templates.tpz
+          Expand-Archive -Path templates.tpz -DestinationPath tmp -Force
+          Move-Item tmp\templates\* . -Force
+          Remove-Item tmp -Recurse -Force
+          Remove-Item templates.tpz
+
+      - name: Godot export Windows
+        run: |
+          cd $env:PROJECT_DIR
+          mkdir build -Force
+          godot --headless --path . --import
+          godot --headless --path . --export-release "Windows" build\chain.exe
+          if (-not (Test-Path "build\chain.exe")) {
+            Write-Error "❌ Windows导出失败，没有生成 chain.exe"
+            exit 1
+          }
+          # 打包exe+pck为zip
+          Compress-Archive -Path build\* -DestinationPath build\chain_windows.zip -Force
+
+      - name: Upload Windows zip to Release
+        run: |
+          gh release upload $env:LATEST_TAG $env:PROJECT_DIR\build\chain_windows.zip --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-windows-zip
+          path: ${{ env.PROJECT_DIR }}\build\chain_windows.zip
