@@ -590,10 +590,10 @@ jobs:
           application/version="1.0"
           application/windows_subsystem=0
           application/icon="res://icon.png"
-          '@ | ForEach-Object { $_.Replace("ARCH_PLACEHOLDER", $ARCH) } | Out-File $CFG -Encoding utf8
+          '@ | ForEach-Object { $_.Replace("ARCH_PLACEHOLDER", $ARCH) } | Set-Content $CFG -Encoding ascii
 
           # 去除每行开头缩进，防止 Godot 解析异常
-          (Get-Content $CFG) | ForEach-Object { $_.TrimStart() } | Set-Content $CFG -Encoding utf8
+          (Get-Content $CFG) | ForEach-Object { $_.TrimStart() } | Set-Content $CFG -Encoding ascii
 
           # 开启 ETC2/ASTC 纹理压缩（缺失时 Godot 静默校验失败）
           $pgPath = "project.godot"
@@ -623,29 +623,27 @@ jobs:
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
-
-      - name: Install Windows export templates
-        run: |
-          $TPL_DIR = Join-Path $env:APPDATA "Godot\export_templates\${{ env.GODOT_VERSION }}.stable"
-          New-Item -ItemType Directory -Force -Path $TPL_DIR | Out-Null
-          cd $TPL_DIR
-          $url = "https://github.com/godotengine/godot/releases/download/${{ env.GODOT_VERSION }}-stable/Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz"
-          Invoke-WebRequest -Uri $url -OutFile templates.tpz
-          Expand-Archive -Path templates.tpz -DestinationPath tmp -Force
-          Move-Item tmp\templates\* . -Force
-          Remove-Item tmp -Recurse -Force
-          Remove-Item templates.tpz
-          Write-Host "=== 模板目录: $TPL_DIR ==="
-          Get-ChildItem $TPL_DIR | Select-Object -First 12 Name
+          include-templates: true
 
       - name: Godot export Windows (${{ matrix.arch }})
         run: |
           cd $env:PROJECT_DIR
           mkdir build -Force
+          Write-Host "=== godot version ==="
+          godot --version
+          Write-Host "=== export templates dir ==="
+          $tpl = Join-Path $env:APPDATA "Godot\export_templates\${{ env.GODOT_VERSION }}.stable"
+          Get-ChildItem $tpl -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+          Write-Host "=== preset export_presets.cfg ==="
+          Get-Content export_presets.cfg
           godot --headless --path . --import
+          $importCode = $LASTEXITCODE
+          Write-Host "import exit=$importCode"
           godot --headless --path . --export-release "Windows Desktop" build\chain.exe
+          $exportCode = $LASTEXITCODE
+          Write-Host "export exit=$exportCode"
           if (-not (Test-Path "build\chain.exe")) {
-            Write-Error "❌ Windows导出失败，没有生成 chain.exe"
+            Write-Error "❌ Windows导出失败：未生成 chain.exe (import=$importCode, export=$exportCode)"
             exit 1
           }
           $ARCH = "${{ matrix.arch }}"
