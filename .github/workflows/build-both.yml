@@ -504,7 +504,6 @@ jobs:
         arch: [x86_64, x86_32]   # x86_64 = 64位, x86_32 = 32位(x86)
     env:
       GODOT_VERSION: "4.7.2"
-      TPL_DIR: "$env:LOCALAPPDATA\\Godot\\export_templates\\4.7.2.stable"
 
     steps:
       - name: Checkout repository
@@ -627,14 +626,17 @@ jobs:
 
       - name: Install Windows export templates
         run: |
-          mkdir $env:TPL_DIR -Force
-          cd $env:TPL_DIR
+          $TPL_DIR = Join-Path $env:APPDATA "Godot\export_templates\${{ env.GODOT_VERSION }}.stable"
+          New-Item -ItemType Directory -Force -Path $TPL_DIR | Out-Null
+          cd $TPL_DIR
           $url = "https://github.com/godotengine/godot/releases/download/${{ env.GODOT_VERSION }}-stable/Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz"
           Invoke-WebRequest -Uri $url -OutFile templates.tpz
           Expand-Archive -Path templates.tpz -DestinationPath tmp -Force
           Move-Item tmp\templates\* . -Force
           Remove-Item tmp -Recurse -Force
           Remove-Item templates.tpz
+          Write-Host "=== 模板目录: $TPL_DIR ==="
+          Get-ChildItem $TPL_DIR | Select-Object -First 12 Name
 
       - name: Godot export Windows (${{ matrix.arch }})
         run: |
