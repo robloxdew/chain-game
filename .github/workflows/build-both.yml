@@ -493,6 +493,7 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/build/chain_unsigned.apk
 
 
+
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -508,9 +509,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      # 说明：windows-latest 运行器已预装 GitHub CLI (gh)，无需再用 winget 安装；
-      # 原 winget 步骤在非交互 CI 中弹出源协议提示，报 0x8a150042 读取输入失败。
 
       - name: Get Latest Release Tag
         run: |
@@ -618,35 +616,55 @@ jobs:
             python -c "from PIL import Image; img=Image.new('RGBA',(1024,1024),(30,144,255,255)); img.save('icon.png')"
           }
 
+      # 与 Android/iOS 一致：先用 setup-godot 准备引擎，再手动安装导出模板到标准目录
       - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
-          include-templates: true
+
+      - name: Install Godot Export Templates (mirror Android/iOS)
+        run: |
+          $TPL_DIR = Join-Path $env:APPDATA "Godot\export_templates\${{ env.GODOT_VERSION }}.stable"
+          New-Item -ItemType Directory -Force -Path $TPL_DIR | Out-Null
+          $url = "https://github.com/godotengine/godot/releases/download/${{ env.GODOT_VERSION }}-stable/Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz"
+          $tpz = Join-Path $TPL_DIR "templates.tpz"
+          Invoke-WebRequest -Uri $url -OutFile $tpz
+          Expand-Archive -Path $tpz -DestinationPath (Join-Path $TPL_DIR "tmp") -Force
+          Move-Item (Join-Path $TPL_DIR "tmp\templates\*") $TPL_DIR -Force
+          Remove-Item (Join-Path $TPL_DIR "tmp") -Recurse -Force
+          Remove-Item $tpz -Force
+          Write-Host "=== 模板文件 ==="
+          Get-ChildItem $TPL_DIR | Select-Object -ExpandProperty Name
 
       - name: Godot export Windows (${{ matrix.arch }})
         run: |
           cd $env:PROJECT_DIR
-          mkdir build -Force
-          # setup-godot 在 Windows 只创建无扩展名硬链接 bin\godot，
-          # PATH/PATHEXT 无法解析裸写的 godot；补建 godot.exe 别名并显式调用。
-          $bin = Split-Path $env:GODOT
-          $godotExe = Join-Path $bin 'godot.exe'
-          if (-not (Test-Path $godotExe)) { Copy-Item $env:GODOT $godotExe -Force }
-          Write-Host "=== godot version ==="
-          & $godotExe --version
-          Write-Host "=== export templates dir ==="
-          $tpl = Join-Path $env:APPDATA "Godot\export_templates\${{ env.GODOT_VERSION }}.stable"
-          Get-ChildItem $tpl -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-          Write-Host "=== preset export_presets.cfg ==="
-          Get-Content export_presets.cfg
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+
+          # Windows 上 setup-godot 只在 bin 目录建了无扩展名链接，裸写 godot 无法被解析；
+          # 直接定位安装目录下的 console 版 exe（可正确回传退出码与标准输出/错误）。
+          $godotExe = $null
+          $installDir = Join-Path $env:USERPROFILE 'godot'
+          if (Test-Path $installDir) {
+            $console = Get-ChildItem $installDir -Filter '*_console.exe' | Select-Object -First 1
+            if ($console) { $godotExe = $console.FullName }
+          }
+          if (-not $godotExe -and $env:GODOT) { $godotExe = $env:GODOT }
+          if (-not $godotExe) {
+            Write-Error "❌ 找不到 Godot 可执行文件"
+            exit 1
+          }
+          Write-Host "Using Godot: $godotExe"
+
           & $godotExe --headless --path . --import
           $importCode = $LASTEXITCODE
           Write-Host "import exit=$importCode"
+
           & $godotExe --headless --path . --export-release "Windows Desktop" build\chain.exe
           $exportCode = $LASTEXITCODE
           Write-Host "export exit=$exportCode"
+
           if (-not (Test-Path "build\chain.exe")) {
             Write-Error "❌ Windows导出失败：未生成 chain.exe (import=$importCode, export=$exportCode)"
             exit 1
