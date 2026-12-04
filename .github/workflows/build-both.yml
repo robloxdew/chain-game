@@ -629,17 +629,22 @@ jobs:
         run: |
           cd $env:PROJECT_DIR
           mkdir build -Force
+          # setup-godot 在 Windows 只创建无扩展名硬链接 bin\godot，
+          # PATH/PATHEXT 无法解析裸写的 godot；补建 godot.exe 别名并显式调用。
+          $bin = Split-Path $env:GODOT
+          $godotExe = Join-Path $bin 'godot.exe'
+          if (-not (Test-Path $godotExe)) { Copy-Item $env:GODOT $godotExe -Force }
           Write-Host "=== godot version ==="
-          godot --version
+          & $godotExe --version
           Write-Host "=== export templates dir ==="
           $tpl = Join-Path $env:APPDATA "Godot\export_templates\${{ env.GODOT_VERSION }}.stable"
           Get-ChildItem $tpl -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
           Write-Host "=== preset export_presets.cfg ==="
           Get-Content export_presets.cfg
-          godot --headless --path . --import
+          & $godotExe --headless --path . --import
           $importCode = $LASTEXITCODE
           Write-Host "import exit=$importCode"
-          godot --headless --path . --export-release "Windows Desktop" build\chain.exe
+          & $godotExe --headless --path . --export-release "Windows Desktop" build\chain.exe
           $exportCode = $LASTEXITCODE
           Write-Host "export exit=$exportCode"
           if (-not (Test-Path "build\chain.exe")) {
