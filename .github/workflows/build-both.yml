@@ -492,11 +492,16 @@ jobs:
           name: chain-unsigned-apk
           path: ${{ env.PROJECT_DIR }}/build/chain_unsigned.apk
 
+
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, x86_32]   # x86_64 = 64位, x86_32 = 32位(x86)
     env:
       GODOT_VERSION: "4.7.2"
       TPL_DIR: "$env:LOCALAPPDATA\\Godot\\export_templates\\4.7.2.stable"
@@ -542,50 +547,59 @@ jobs:
           echo "=== 找到项目根目录: $PROJECT_DIR ==="
           Remove-Item -Recurse -Force "$PROJECT_DIR\.godot" -ErrorAction SilentlyContinue
 
-      - name: Force Write Windows Export Preset + ETC2/ASTC
+      - name: Force Write Windows Desktop Preset (${{ matrix.arch }})
         run: |
           cd $env:PROJECT_DIR
           $CFG = "export_presets.cfg"
-          $BUNDLE_ID = "com.dewrb.game"
+          $ARCH = "${{ matrix.arch }}"
 
           @'
-[runnable_presets]
-Windows="Windows"
+          [runnable_presets]
+          "Windows Desktop"="Windows Desktop"
 
-[preset.0]
-name="Windows"
-platform="Windows"
-dedicated_server=false
-custom_features=""
-export_filter="all_resources"
-include_filter=""
-exclude_filter=""
-export_path=""
-patches=PackedStringArray()
-patch_delta_encoding=false
-patch_delta_compression_level_zstd=19
-patch_delta_min_reduction=0.1
-patch_delta_include_filters="*"
-patch_delta_exclude_filters=""
-encryption_include_filters=""
-encryption_exclude_filters=""
-seed=0
-encrypt_pck=false
-encrypt_directory=false
-script_export_mode=2
+          [preset.0]
+          name="Windows Desktop"
+          platform="Windows Desktop"
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          patches=PackedStringArray()
+          patch_delta_encoding=false
+          patch_delta_compression_level_zstd=19
+          patch_delta_min_reduction=0.1
+          patch_delta_include_filters="*"
+          patch_delta_exclude_filters=""
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          seed=0
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
 
-[preset.0.options]
-custom_template/debug=""
-custom_template/release=""
-architecture/x86_64=true
-architecture/x86_32=false
-application/product_name="chain"
-application/version="1.0"
-application/windows_subsystem=0
-application/icon="res://icon.png"
-'@ | Out-File $CFG -Encoding utf8
+          [preset.0.options]
+          custom_template/debug=""
+          custom_template/release=""
+          debug/export_console_wrapper=1
+          binary_format/embed_pck=false
+          texture_format/s3tc_bptc=false
+          texture_format/etc2_astc=true
+          shader_baker/enabled=false
+          binary_format/architecture="ARCH_PLACEHOLDER"
+          codesign/enable=false
+          application/modify_resources=true
+          application/product_name="chain"
+          application/version="1.0"
+          application/windows_subsystem=0
+          application/icon="res://icon.png"
+          '@ | ForEach-Object { $_.Replace("ARCH_PLACEHOLDER", $ARCH) } | Out-File $CFG -Encoding utf8
 
-          # 写入 rendering 配置开启 ETC2/ASTC
+          # 去除每行开头缩进，防止 Godot 解析异常
+          (Get-Content $CFG) | ForEach-Object { $_.TrimStart() } | Set-Content $CFG -Encoding utf8
+
+          # 开启 ETC2/ASTC 纹理压缩（缺失时 Godot 静默校验失败）
           $pgPath = "project.godot"
           $text = Get-Content $pgPath -Raw
           $key = 'textures/vram_compression/import_etc2_astc=true'
@@ -625,27 +639,28 @@ application/icon="res://icon.png"
           Remove-Item tmp -Recurse -Force
           Remove-Item templates.tpz
 
-      - name: Godot export Windows
+      - name: Godot export Windows (${{ matrix.arch }})
         run: |
           cd $env:PROJECT_DIR
           mkdir build -Force
           godot --headless --path . --import
-          godot --headless --path . --export-release "Windows" build\chain.exe
+          godot --headless --path . --export-release "Windows Desktop" build\chain.exe
           if (-not (Test-Path "build\chain.exe")) {
             Write-Error "❌ Windows导出失败，没有生成 chain.exe"
             exit 1
           }
-          # 打包exe+pck为zip
-          Compress-Archive -Path build\* -DestinationPath build\chain_windows.zip -Force
+          $ARCH = "${{ matrix.arch }}"
+          Compress-Archive -Path build\* -DestinationPath "build\chain_windows_$ARCH.zip" -Force
 
-      - name: Upload Windows zip to Release
+      - name: Upload Windows zip (${{ matrix.arch }}) to Release
         run: |
-          gh release upload $env:LATEST_TAG $env:PROJECT_DIR\build\chain_windows.zip --clobber
+          $ARCH = "${{ matrix.arch }}"
+          gh release upload $env:LATEST_TAG "$env:PROJECT_DIR\build\chain_windows_$ARCH.zip" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload Windows artifact
+      - name: Upload Windows artifact (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: chain-windows-zip
-          path: ${{ env.PROJECT_DIR }}\build\chain_windows.zip
+          name: chain-windows-${{ matrix.arch }}
+          path: ${{ env.PROJECT_DIR }}\build\chain_windows_${{ matrix.arch }}.zip
