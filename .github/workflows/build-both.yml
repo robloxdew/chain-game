@@ -616,12 +616,24 @@ jobs:
             python -c "from PIL import Image; img=Image.new('RGBA',(1024,1024),(30,144,255,255)); img.save('icon.png')"
           }
 
-      # 与 Android/iOS 一致：先用 setup-godot 准备引擎，再手动安装导出模板到标准目录
-      - name: Setup Godot
-        uses: chickensoft-games/setup-godot@v2
-        with:
-          version: ${{ env.GODOT_VERSION }}
-          use-dotnet: false
+      # 下载 Windows 编辑器（win64 压缩包）并解析出 console 版可执行文件。
+      # 不依赖 setup-godot 在 Windows 上生成的无扩展名软链（裸命令无法被 PATH/PATHEXT 解析）。
+      - name: Install Godot Windows editor
+        run: |
+          $editorDir = Join-Path $env:RUNNER_TEMP "godot-editor"
+          New-Item -ItemType Directory -Force -Path $editorDir | Out-Null
+          $url = "https://github.com/godotengine/godot/releases/download/${{ env.GODOT_VERSION }}-stable/Godot_v${{ env.GODOT_VERSION }}-stable_win64.exe.zip"
+          $zip = Join-Path $editorDir "editor.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $editorDir -Force
+          $console = Get-ChildItem $editorDir -Filter '*_console.exe' | Select-Object -First 1
+          if (-not $console) {
+            Write-Error "❌ 编辑器压缩包内未找到 console 版 exe"
+            exit 1
+          }
+          $exe = $console.FullName
+          echo "GODOT_EXE=$exe" | Out-File $env:GITHUB_ENV -Append
+          Write-Host "Using Godot console: $exe"
 
       - name: Install Godot Export Templates (mirror Android/iOS)
         run: |
@@ -642,26 +654,11 @@ jobs:
           cd $env:PROJECT_DIR
           New-Item -ItemType Directory -Force -Path build | Out-Null
 
-          # Windows 上 setup-godot 只在 bin 目录建了无扩展名链接，裸写 godot 无法被解析；
-          # 直接定位安装目录下的 console 版 exe（可正确回传退出码与标准输出/错误）。
-          $godotExe = $null
-          $installDir = Join-Path $env:USERPROFILE 'godot'
-          if (Test-Path $installDir) {
-            $console = Get-ChildItem $installDir -Filter '*_console.exe' | Select-Object -First 1
-            if ($console) { $godotExe = $console.FullName }
-          }
-          if (-not $godotExe -and $env:GODOT) { $godotExe = $env:GODOT }
-          if (-not $godotExe) {
-            Write-Error "❌ 找不到 Godot 可执行文件"
-            exit 1
-          }
-          Write-Host "Using Godot: $godotExe"
-
-          & $godotExe --headless --path . --import
+          & $env:GODOT_EXE --headless --path . --import
           $importCode = $LASTEXITCODE
           Write-Host "import exit=$importCode"
 
-          & $godotExe --headless --path . --export-release "Windows Desktop" build\chain.exe
+          & $env:GODOT_EXE --headless --path . --export-release "Windows Desktop" build\chain.exe
           $exportCode = $LASTEXITCODE
           Write-Host "export exit=$exportCode"
 
