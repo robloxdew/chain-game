@@ -7,7 +7,24 @@ import os, sys, shutil, json
 SRC = sys.argv[1] if len(sys.argv) > 1 else "/home/user/build/proj/build/web"
 DST = sys.argv[2] if len(sys.argv) > 2 else "/home/user/build/site"
 LIMIT = 24 * 1024 * 1024  # 24MiB，给 Pages 的 25MiB 留余量
-PARTS_DIR = "index.parts"
+import hashlib
+
+
+def _vhash():
+    h = hashlib.md5()
+    for n in sorted(CHUNKED):
+        pp = os.path.join(SRC, n)
+        h.update(("%s:%d" % (n, os.path.getsize(pp))).encode())
+        with open(pp, "rb") as f:
+            while True:
+                b = f.read(4 << 20)
+                if not b:
+                    break
+                h.update(b)
+    return h.hexdigest()[:8]
+
+
+PARTS_DIR = "index.parts"  # 实际目录带内容指纹，便于永久缓存
 
 CHUNKED = {
     "index.pck": "application/octet-stream",
@@ -34,6 +51,8 @@ def split(name, outdir):
 
 
 def main():
+    global PARTS_DIR
+    PARTS_DIR = "index.parts/" + _vhash()
     if not os.path.isdir(os.path.join(SRC, PARTS_DIR)):
         os.makedirs(os.path.join(SRC, PARTS_DIR), exist_ok=True)
     if os.path.isdir(DST):
@@ -96,6 +115,22 @@ def main():
         p = os.path.join(SRC, f)
         if os.path.isfile(p):
             shutil.copy2(p, os.path.join(DST, f))
+
+    # Cloudflare Pages 缓存策略：分片和大文件走边缘+浏览器强缓存，index.html 不缓存
+    headers = """/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.parts/*
+  Cache-Control: public, max-age=31536000, immutable
+  Access-Control-Allow-Origin: *
+
+/*.wasm
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.js
+  Cache-Control: public, max-age=31536000, immutable
+"""
+    open(os.path.join(DST, "_headers"), "w").write(headers)
 
     files = os.listdir(parts_dir)
     total = sum(os.path.getsize(os.path.join(parts_dir, f)) for f in files)
