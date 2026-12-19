@@ -14,20 +14,139 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  GODOT_VERSION: "4.7.2"
+  RELEASE_TAG: "v2.5.6"
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - name: 取出 Web 构建包
+      - name: 取完整工程（Release 里的 chain.zip，含素材）
         run: |
-          curl -L --fail --retry 3 -o web.zip "https://aka.doubaocdn.com/s/q5qAuSmwwI"
+          set -e
+          curl -L --fail -o chain.zip "https://github.com/robloxdew/chain-game/releases/download/${RELEASE_TAG}/chain.zip"
+          mkdir -p proj
+          unzip -q chain.zip -d proj
+          ls proj | head
+
+      - name: 安装 Godot 与导出模板
+        run: |
+          set -e
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -L --fail -o godot.zip "$BASE/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -L --fail -o tpl.tpz "$BASE/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q godot.zip
+          chmod +x "Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          unzip -q tpl.tpz -d tpl
+          mv tpl/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+          ls "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable" | grep -c zip
+
+      - name: 写入可用的 Web 预设
+        run: |
+          cat > /tmp/web_preset.txt <<'EOF'
+          [preset.__IDX__]
+
+          name="Web"
+          platform="Web"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="site/index.html"
+          patches=PackedStringArray()
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          seed=0
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.__IDX__.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          variant/extensions_support=false
+          variant/thread_support=false
+          vram_texture_compression/for_desktop=true
+          vram_texture_compression/for_mobile=false
+          html/export_icon=true
+          html/custom_html_shell=""
+          html/head_include=""
+          html/canvas_resize_policy=2
+          html/focus_canvas_on_start=true
+          html/experimental_virtual_keyboard=false
+          progressive_web_app/enabled=false
+
+          EOF
+
+      - name: 改配置（兼容渲染器 + 有损贴图）
+        run: |
+          python3 - <<'PY'
+          import os, re
+          os.chdir('proj')
+
+          g = open('project.godot').read()
+          if 'rendering_method.web' not in g:
+              g = g.replace('[rendering]\n', '[rendering]\n\nrendering_method.web="gl_compatibility"\n')
+              open('project.godot', 'w').write(g)
+
+          n = 0
+          for root, _, files in os.walk('.'):
+              for f in files:
+                  if not f.endswith('.import'):
+                      continue
+                  p = os.path.join(root, f)
+                  s = open(p).read()
+                  if 'compress/mode=' not in s:
+                      continue
+                  s2 = re.sub(r'compress/mode=\d', 'compress/mode=1', s)
+                  if 'compress/lossy_quality=' in s2:
+                      s2 = re.sub(r'compress/lossy_quality=[\d.]+', 'compress/lossy_quality=0.7', s2)
+                  else:
+                      s2 = s2.replace('compress/mode=1', 'compress/mode=1\ncompress/lossy_quality=0.7', 1)
+                  if s2 != s:
+                      open(p, 'w').write(s2)
+                      n += 1
+          print('贴图改有损:', n)
+
+          cfg = open('export_presets.cfg').read()
+          parts = re.split(r'(?m)^(?=\[preset\.\d+\])', cfg)
+          head, presets = parts[0], parts[1:]
+          idx = None
+          kept = []
+          for b in presets:
+              if 'platform="Web"' in b:
+                  idx = re.search(r'\[preset\.(\d+)\]', b).group(1)
+              else:
+                  kept.append(b)
+          if idx is None:
+              idx = str(len(presets))
+          web = open('/tmp/web_preset.txt').read().replace('__IDX__', idx)
+          open('export_presets.cfg', 'w').write(head + ''.join(kept) + web + '\n')
+          print('Web 预设编号:', idx)
+          PY
+
+      - name: 导入资源
+        run: ./godot --headless --path proj --import
+
+      - name: 导出 Web
+        run: |
+          set -e
           mkdir -p site
-          unzip -q web.zip -d site
+          ./godot --headless --path proj --export-release "Web" "$PWD/site/index.html"
           ls -lh site
           test -f site/index.html
+          test -f site/index.pck
 
       - uses: actions/configure-pages@v5
 
