@@ -1,4 +1,4 @@
-name: Build Both (iOS IPA + Android APK + Windows)
+name: Build Both (iOS IPA + Android APK + Windows + Linux)
 
 on:
   workflow_dispatch: # 手动触发，一次并行构建三端
@@ -681,3 +681,164 @@ jobs:
         with:
           name: chain-windows-${{ matrix.arch }}
           path: ${{ env.PROJECT_DIR }}\build\chain_windows_${{ matrix.arch }}.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]   # x86_64 = 64位PC/服务器, arm64 = ARM64(树莓派/ARM服务器/安卓容器)
+    env:
+      GODOT_VERSION: "4.7.2"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get Latest Release Tag
+        run: |
+          LATEST_TAG=$(gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName')
+          if [ -z "$LATEST_TAG" ]; then
+            echo "❌ 没有找到任何发行版！"
+            exit 1
+          fi
+          echo "LATEST_TAG=$LATEST_TAG" >> $GITHUB_ENV
+          echo "✅ 自动找到最新发行版: $LATEST_TAG"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download chain.zip from Latest Release
+        run: |
+          gh release download "$LATEST_TAG" -p "chain.zip"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Unzip and Locate Project
+        run: |
+          unzip -q chain.zip -d game/
+          PROJECT_PATH=$(find game -name "project.godot" -exec dirname {} \; | head -n 1)
+          if [ -z "$PROJECT_PATH" ]; then
+            echo "❌ 在chain.zip压缩包内找不到 project.godot！"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_PATH" >> $GITHUB_ENV
+          rm -rf "$PROJECT_PATH/.godot"
+          echo "=== 找到项目根目录: $PROJECT_PATH ==="
+
+      - name: Force Write Linux Preset (${{ matrix.arch }})
+        run: |
+          cd "$PROJECT_DIR"
+          cat > export_presets.cfg <<'EOF'
+          [runnable_presets]
+
+          "Linux/X11"="Linux/X11"
+
+          [preset.0]
+
+          name="Linux/X11"
+          platform="Linux/X11"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          patches=PackedStringArray()
+          patch_delta_encoding=false
+          patch_delta_compression_level_zstd=19
+          patch_delta_min_reduction=0.1
+          patch_delta_include_filters="*"
+          patch_delta_exclude_filters=""
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          seed=0
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          debug/export_console_wrapper=1
+          binary_format/embed_pck=false
+          texture_format/s3tc_bptc=false
+          texture_format/etc2_astc=true
+          shader_baker/enabled=false
+          binary_format/architecture="__ARCH__"
+          EOF
+
+          sed -i "s|__ARCH__|${{ matrix.arch }}|" export_presets.cfg
+          # 去除每行开头缩进，防止 Godot 解析异常
+          sed -i 's/^[[:space:]]*//' export_presets.cfg
+          echo "=== export_presets.cfg ==="
+          cat export_presets.cfg
+
+      - name: Enable ETC2/ASTC and ensure icon
+        run: |
+          cd "$PROJECT_DIR"
+          if ! grep -q 'textures/vram_compression/import_etc2_astc' project.godot; then
+            if grep -q '^\[rendering\]' project.godot; then
+              sed -i '/^\[rendering\]/a\\ntextures/vram_compression/import_etc2_astc=true\n' project.godot
+            else
+              printf '\n[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n' >> project.godot
+            fi
+            echo "ENABLED_ETC2_ASTC"
+          else
+            echo "SKIP_ETC2_ALREADY_SET"
+          fi
+          if [ ! -f icon.png ]; then
+            python3 -c "from PIL import Image; Image.new('RGBA',(1024,1024),(30,144,255,255)).save('icon.png')"
+          fi
+
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+
+      - name: Install Godot Export Templates (all platforms)
+        run: |
+          TPL_DIR="$HOME/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable"
+          mkdir -p "$TPL_DIR"
+          cd "$TPL_DIR"
+          curl -L -O "https://github.com/godotengine/godot/releases/download/${{ env.GODOT_VERSION }}-stable/Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz"
+          unzip -q Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz
+          mv templates/* .
+          rm -rf templates Godot_v${{ env.GODOT_VERSION }}-stable_export_templates.tpz
+          echo "=== Linux 模板 ==="
+          ls -la linux_* || echo "❌ 未找到 linux_* 模板"
+          cat version.txt
+
+      - name: Godot export Linux (${{ matrix.arch }})
+        run: |
+          cd "$PROJECT_DIR"
+          mkdir -p build
+          ARCH="${{ matrix.arch }}"
+          godot --headless --path . --import
+          godot --headless --path . --export-release "Linux/X11" "build/chain_linux_$ARCH"
+          if [ ! -f "build/chain_linux_$ARCH" ]; then
+            echo "❌ Linux导出失败：未生成 build/chain_linux_$ARCH"
+            exit 1
+          fi
+          chmod +x "build/chain_linux_$ARCH"
+          file "build/chain_linux_$ARCH" || true
+          tar -czf "build/chain_linux_$ARCH.tar.gz" -C build "chain_linux_$ARCH" $(cd build && ls chain_linux_$ARCH.pck 2>/dev/null)
+          ls -la build
+
+      - name: Upload Linux build (${{ matrix.arch }}) to Release
+        run: |
+          gh release upload "$LATEST_TAG" "$PROJECT_DIR/build/chain_linux_${{ matrix.arch }}.tar.gz" --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Linux artifact (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-linux-${{ matrix.arch }}
+          path: ${{ env.PROJECT_DIR }}/build/chain_linux_${{ matrix.arch }}.tar.gz
