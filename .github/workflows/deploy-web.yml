@@ -1,0 +1,39 @@
+name: Deploy Web (Pages)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: 取出 Web 构建包
+        run: |
+          curl -L --fail --retry 3 -o web.zip "https://aka.doubaocdn.com/s/q5qAuSmwwI"
+          mkdir -p site
+          unzip -q web.zip -d site
+          ls -lh site
+          test -f site/index.html
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
