@@ -100,6 +100,22 @@ jobs:
               g = g.replace('[rendering]\n', '[rendering]\n\nrendering_method.web="gl_compatibility"\n')
               open('project.godot', 'w').write(g)
 
+          # glTF：去掉切线/lightmap UV2/LOD，纯贴图项目不需要
+          g2 = 0
+          for root, _, files in os.walk('.'):
+              for f in files:
+                  if not f.endswith('.gltf.import'):
+                      continue
+                  p = os.path.join(root, f)
+                  s3 = open(p).read()
+                  s4 = s3.replace('meshes/ensure_tangents=true', 'meshes/ensure_tangents=false')
+                  s4 = s4.replace('meshes/light_baking=1', 'meshes/light_baking=0')
+                  s4 = s4.replace('meshes/generate_lods=true', 'meshes/generate_lods=false')
+                  if s4 != s3:
+                      open(p, 'w').write(s4)
+                      g2 += 1
+          print('glTF 精简:', g2)
+
           n = 0
           for root, _, files in os.walk('.'):
               for f in files:
@@ -111,9 +127,9 @@ jobs:
                       continue
                   s2 = re.sub(r'compress/mode=\d', 'compress/mode=1', s)
                   if 'compress/lossy_quality=' in s2:
-                      s2 = re.sub(r'compress/lossy_quality=[\d.]+', 'compress/lossy_quality=0.7', s2)
+                      s2 = re.sub(r'compress/lossy_quality=[\d.]+', 'compress/lossy_quality=0.5', s2)
                   else:
-                      s2 = s2.replace('compress/mode=1', 'compress/mode=1\ncompress/lossy_quality=0.7', 1)
+                      s2 = s2.replace('compress/mode=1', 'compress/mode=1\ncompress/lossy_quality=0.5', 1)
                   if s2 != s:
                       open(p, 'w').write(s2)
                       n += 1
