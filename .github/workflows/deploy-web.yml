@@ -26,6 +26,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: 取完整工程（Release 里的 chain.zip，含素材）
         run: |
           set -e
@@ -163,6 +165,15 @@ jobs:
           ls -lh site
           test -f site/index.html
           test -f site/index.pck
+
+      - name: 切分并推送到 Cloudflare Pages（单文件 25MiB 限制）
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -e
+          python3 tools/pack_pages.py site cf_site
+          npx -y wrangler@4 pages deploy cf_site --project-name chain-game --branch main --commit-dirty=true
 
       - uses: actions/configure-pages@v5
 
